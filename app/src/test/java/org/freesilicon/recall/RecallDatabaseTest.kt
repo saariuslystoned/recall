@@ -6,6 +6,8 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.test.core.app.ApplicationProvider
 import org.freesilicon.recall.engine.LocalDeterministicEncoder
 import org.freesilicon.recall.engine.MobileClipOnnxEncoder
+import org.freesilicon.recall.engine.QuantizedVector
+import org.freesilicon.recall.engine.VectorMath
 import org.freesilicon.recall.imports.ImportManager
 import org.freesilicon.recall.model.OcrBox
 import org.freesilicon.recall.model.ScreenshotStatus
@@ -16,6 +18,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -178,6 +181,48 @@ class RecallDatabaseTest {
         assertEquals("password quartz-lattice", results.first().matchedBox?.text)
     }
 
+    private fun indexText(text: String, vector: QuantizedVector): Long {
+        val row = db.beginImport(
+            contentSha256 = text,
+            sourceUri = "content://picker/test",
+            localImagePath = "/tmp/test.png",
+            thumbnailPath = "/tmp/test.jpg",
+            displayName = "test.png",
+            width = 100,
+            height = 100,
+        ) as BeginImportResult.Reserved
+        assertTrue(db.commitIndexResult(row.id, row.generation, text, emptyList(), vector))
+        return row.id
+    }
+
+    @Test
+    fun unicodePrefixMatchesOcrWithoutAnExactOrSemanticMatch() {
+        val zero = VectorMath.quantize(FloatArray(2))
+        val id = indexText("東京駅", zero)
+        val result = db.search("photo of 東京", zero).single()
+        assertEquals(id, result.screenshot.id)
+        assertTrue(result.lexicalScore > 0f)
+        assertEquals(0f, result.semanticScore, 0f)
+    }
+
+    @Test
+    fun snippetUsesOriginalOffsetsWhenLowercasingExpandsText() {
+        val zero = VectorMath.quantize(FloatArray(2))
+        // Each capital dotted I lowercases to two code points under Locale.ROOT.
+        indexText("İ".repeat(40) + " Ticket", zero)
+        val result = db.search("ticket", zero).single()
+        assertEquals("…" + "İ".repeat(17) + " Ticket", result.matchedSnippet)
+    }
+
+    @Test
+    fun codeMatchSuppressesUnrelatedVisualHit() {
+        val query = VectorMath.quantize(floatArrayOf(1f, 0f))
+        assertTrue(db.search("4829", query).isEmpty())
+        val id = indexText("Gate 4829", VectorMath.quantize(FloatArray(2)))
+        indexText("Mountain", query)
+        assertEquals(id, db.search("4829", query).single().screenshot.id)
+    }
+
     @Test
     fun deleteAfterIndexingRemovesFtsAndEmbeddingRowsCleanly() {
         val reserved = db.beginImport(
@@ -250,6 +295,15 @@ class RecallDatabaseTest {
         val unchanged = ImportManager.applyExifOrientation(rotated, ExifInterface.ORIENTATION_NORMAL)
         assertEquals(20, unchanged.width)
         assertEquals(40, unchanged.height)
+    }
+
+    @Test
+    fun unknownExifOrientationLeavesSourceIntact() {
+        val source = Bitmap.createBitmap(40, 20, Bitmap.Config.ARGB_8888)
+        for (orientation in listOf(ExifInterface.ORIENTATION_UNDEFINED, -1, 99)) {
+            assertSame(source, ImportManager.applyExifOrientation(source, orientation))
+            assertFalse(source.isRecycled)
+        }
     }
 
     @Test

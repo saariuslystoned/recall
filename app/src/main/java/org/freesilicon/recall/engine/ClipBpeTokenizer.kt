@@ -2,6 +2,7 @@ package org.freesilicon.recall.engine
 
 import android.content.Context
 import org.json.JSONObject
+import java.text.Normalizer
 import java.util.Locale
 
 /**
@@ -18,22 +19,29 @@ class ClipBpeTokenizer internal constructor(
 ) {
     private val byteEncoder: Map<Int, Char> = buildByteToUnicode()
     private val cache = HashMap<String, List<String>>()
+    private val maxPieceBytes = vocab.keys.maxOfOrNull { it.length } ?: 1
 
     fun encode(text: String, maxLength: Int = CONTEXT_LENGTH): LongArray {
+        if (maxLength <= 0) return longArrayOf()
+        if (maxLength == 1) return longArrayOf(eosId.toLong())
         val out = LongArray(maxLength) { padId.toLong() }
-        if (maxLength <= 0) return out
         out[0] = bosId.toLong()
         var pos = 1
-        val limit = (maxLength - 1).coerceAtLeast(1)
+        val limit = maxLength - 1
 
-        val cleaned = WHITESPACE_REGEX.replace(text.trim(), " ").lowercase(Locale.ROOT)
+        val normalized = Normalizer.normalize(text, Normalizer.Form.NFC)
+        val cleaned = WHITESPACE_REGEX.replace(normalized, " ").lowercase(Locale.ROOT)
         if (cleaned.isNotEmpty()) {
             for (match in SPLIT_REGEX.findAll(cleaned)) {
                 if (pos >= limit) break
                 val tokenBytes = match.value.toByteArray(Charsets.UTF_8)
-                val encoded = StringBuilder(tokenBytes.size)
-                for (b in tokenBytes) {
-                    encoded.append(byteEncoder[b.toInt() and 0xFF] ?: ' ')
+                // Each byte maps to one character. Allow one extra piece of lookahead
+                // so a long word's artificial end stays beyond the output window.
+                val budget = (maxLength - pos).toLong() * maxPieceBytes
+                val size = minOf(tokenBytes.size.toLong(), budget).toInt()
+                val encoded = StringBuilder(size)
+                for (i in 0 until size) {
+                    encoded.append(byteEncoder[tokenBytes[i].toInt() and 0xFF] ?: ' ')
                 }
                 for (bpePiece in bpe(encoded.toString())) {
                     if (pos >= limit) break
@@ -42,7 +50,7 @@ class ClipBpeTokenizer internal constructor(
                 }
             }
         }
-        out[pos.coerceAtMost(maxLength - 1)] = eosId.toLong()
+        out[pos] = eosId.toLong()
         return out
     }
 
@@ -101,7 +109,7 @@ class ClipBpeTokenizer internal constructor(
         const val DEFAULT_PAD_ID = 0
         private const val MAX_CACHE_ENTRIES = 4096
 
-        private val WHITESPACE_REGEX = Regex("\\s+")
+        private val WHITESPACE_REGEX = Regex("[\\s\\p{Z}\\u0085]+")
         private val SPLIT_REGEX = Regex(
             "'s|'t|'re|'ve|'m|'ll|'d|[\\p{L}]+|[\\p{N}]|[^\\s\\p{L}\\p{N}]+",
             RegexOption.IGNORE_CASE,

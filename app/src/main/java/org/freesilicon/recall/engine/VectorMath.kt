@@ -28,11 +28,10 @@ object VectorMath {
     const val EMBEDDING_DIM = 512
 
     fun quantize(vector: FloatArray): QuantizedVector {
-        if (vector.isEmpty()) {
-            return QuantizedVector(ByteArray(0), 1f, 0f)
-        }
         var maxAbs = 0f
         for (v in vector) {
+            // A partial embedding would give unrelated results a semantic score.
+            if (!v.isFinite()) return QuantizedVector(ByteArray(vector.size), 1f, 0f)
             val a = abs(v)
             if (a > maxAbs) maxAbs = a
         }

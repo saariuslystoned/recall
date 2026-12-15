@@ -14,6 +14,7 @@ import org.freesilicon.recall.model.SearchResult
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.abs
 
@@ -477,7 +478,8 @@ class RecallDatabase(
         val db = readableDatabase
         val useFts5 = isFts5(db)
         val lexicalScores = HashMap<Long, Float>()
-        val ftsExpr = buildSafeFtsQuery(query, useFts5)
+        val tokens = extractSearchTokens(query)
+        val ftsExpr = buildSafeFtsQuery(tokens.take(8), useFts5)
         if (ftsExpr != null) {
             if (useFts5) {
                 db.rawQuery(
@@ -521,7 +523,6 @@ class RecallDatabase(
             }
         }
 
-        val tokens = extractSearchTokens(query)
         val isCodeQuery = isCodeOrIdentifierQuery(query)
         val hasLexicalHit = lexicalScores.isNotEmpty()
         val topSem = semanticScores.values.maxOrNull() ?: 0f
@@ -554,8 +555,7 @@ class RecallDatabase(
             val score = (lexWeight * lex + semWeight * semCalibrated + exactBonus).coerceIn(0f, 1f)
 
             val matchedBox = rec.ocrBoxes.firstOrNull { box ->
-                val lower = box.text.lowercase(Locale.ROOT)
-                tokens.any { t -> lower.contains(t) }
+                tokens.any { t -> box.text.contains(t, ignoreCase = true) }
             } ?: rec.ocrBoxes.firstOrNull()
 
             val snippet = extractSnippet(rec.ocrText, tokens) ?: matchedBox?.text
@@ -573,9 +573,9 @@ class RecallDatabase(
 
     private fun extractSnippet(ocrText: String, tokens: List<String>): String? {
         if (ocrText.isBlank()) return null
-        val lower = ocrText.lowercase(Locale.ROOT)
         for (token in tokens) {
-            val idx = lower.indexOf(token)
+            // Lowercasing can change the length, so find offsets in the original text.
+            val idx = ocrText.indexOf(token, ignoreCase = true)
             if (idx >= 0) {
                 val start = (idx - 18).coerceAtLeast(0)
                 val end = (idx + token.length + 34).coerceAtMost(ocrText.length)
@@ -587,8 +587,7 @@ class RecallDatabase(
         return ocrText.lineSequence().firstOrNull { it.isNotBlank() }?.take(56)
     }
 
-    private fun buildSafeFtsQuery(raw: String, useFts5: Boolean): String? {
-        val tokens = extractSearchTokens(raw).take(8)
+    private fun buildSafeFtsQuery(tokens: List<String>, useFts5: Boolean): String? {
         if (tokens.isEmpty()) return null
         return if (useFts5) {
             tokens.joinToString(" OR ") { "\"$it\"*" }
@@ -693,6 +692,7 @@ class RecallDatabase(
         private const val SEMANTIC_MATCH_THRESHOLD = 0.17f
         private const val SEMANTIC_TOP_RATIO = 0.80f
 
+        private val SEARCH_TOKEN = Regex("""[\p{L}\p{N}][\p{L}\p{N}\p{M}]*""")
         private val DOMAIN_STOPWORDS = setOf(
             "a", "an", "the", "of", "in", "on", "at", "to", "for", "with", "my", "our",
             "photo", "photos", "picture", "pictures", "image", "images",
@@ -705,10 +705,8 @@ class RecallDatabase(
          * Falls back to unfiltered tokens if the query contains only stopwords.
          */
         internal fun extractSearchTokens(raw: String): List<String> {
-            val all = raw.lowercase(Locale.ROOT)
-                .split(Regex("[^a-z0-9]+"))
-                .filter { it.isNotBlank() }
-                .distinct()
+            val normalized = Normalizer.normalize(raw, Normalizer.Form.NFC).lowercase(Locale.ROOT)
+            val all = SEARCH_TOKEN.findAll(normalized).map { it.value }.distinct().toList()
             val filtered = all.filter { it !in DOMAIN_STOPWORDS && it.length >= 2 }
             return if (filtered.isNotEmpty()) filtered else all
         }

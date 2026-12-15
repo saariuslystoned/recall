@@ -13,6 +13,7 @@ import org.freesilicon.recall.engine.ModelPackLoader
 import org.freesilicon.recall.engine.PaddleOcrOnnxExtractor
 import org.freesilicon.recall.engine.VectorMath
 import org.freesilicon.recall.store.RecallDatabase
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -154,6 +155,29 @@ class Int8EncoderAndOcrTest {
         assertEquals(ClipBpeTokenizer.DEFAULT_EOS_ID.toLong(), ids[5])
         assertEquals(ClipBpeTokenizer.DEFAULT_PAD_ID.toLong(), ids[6])
         assertTrue(ids[1] != ids[2] && ids[2] != ids[3] && ids[3] != ids[4])
+    }
+
+    @Test
+    fun clipTokenizerNormalizesEquivalentUnicodeQueries() {
+        val tok = ClipBpeTokenizer.load(context)!!
+        val expected = tok.encode("café menu")
+        assertArrayEquals(expected, tok.encode("cafe\u0301 menu"))
+        assertArrayEquals(expected, tok.encode("café\u00a0menu"))
+    }
+
+    @Test
+    fun clipTokenizerKeepsEosWithinTheRequestedContext() {
+        val tok = ClipBpeTokenizer.load(context)!!
+        val bos = ClipBpeTokenizer.DEFAULT_BOS_ID.toLong()
+        val eos = ClipBpeTokenizer.DEFAULT_EOS_ID.toLong()
+        assertArrayEquals(longArrayOf(), tok.encode("text", -1))
+        assertArrayEquals(longArrayOf(), tok.encode("text", 0))
+        assertArrayEquals(longArrayOf(eos), tok.encode("text", 1))
+        assertArrayEquals(longArrayOf(bos, eos), tok.encode("text", 2))
+
+        val prefix = tok.encode("東京".repeat(100))
+        assertEquals(eos, prefix.last())
+        assertArrayEquals(prefix, tok.encode("東京".repeat(10_000)))
     }
 
     @Test
